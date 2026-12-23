@@ -39,13 +39,21 @@ local function latex(inlines)
   return (saida:gsub("%s+$", ""))
 end
 
+-- Caption labels accepted in either language of the .md.
+local FIGURA = { Figure = true, Figura = true }
+local MATRIZ = { Matrix = true, Matriz = true }
+local TABELA = { Table = true, Tabela = true }
+local REFERENCIAS = { References = true, ["Referências"] = true }
+local GLOSSARIO_TITULO = { Glossary = true, ["Glossário"] = true }
+
 -- For an italic "Figure 3: text" paragraph, returns the inlines after the label.
+-- rotulo is a set of accepted labels, e.g. FIGURA.
 local function legenda(bloco, rotulo)
   if not bloco or bloco.t ~= "Para" or #bloco.content ~= 1 then return nil end
   local enfase = bloco.content[1]
   if enfase.t ~= "Emph" then return nil end
   local c = enfase.content
-  if #c < 5 or c[1].t ~= "Str" or c[1].text ~= rotulo then return nil end
+  if #c < 5 or c[1].t ~= "Str" or not rotulo[c[1].text] then return nil end
   if not (c[3].t == "Str" and c[3].text:match("^%d+:$")) then return nil end
   local resto = pandoc.Inlines({})
   for i = 5, #c do resto:insert(c[i]) end
@@ -58,7 +66,7 @@ local function legenda_colada(bloco)
   local c = bloco.content
   if #c ~= 3 or c[1].t ~= "Image" or c[2].t ~= "SoftBreak" then return nil end
   local paragrafo = pandoc.Para({ c[3] })
-  return legenda(paragrafo, "Figure") or legenda(paragrafo, "Matrix")
+  return legenda(paragrafo, FIGURA) or legenda(paragrafo, MATRIZ)
 end
 
 local function fonte_de(caminho, meta)
@@ -172,7 +180,7 @@ local function latex_blocos(blocos)
   return (saida:gsub("^%s+", ""):gsub("%s+$", ""))
 end
 
-local function glossario(corpo)
+local function glossario(corpo, titulo_glossario)
   local itens = {}
   for _, b in ipairs(corpo) do
     if b.t ~= "DefinitionList" then
@@ -203,13 +211,15 @@ local function glossario(corpo)
   end
   linhas[#linhas + 1] = "\\end{description}"
   return {
-    pandoc.Header(1, "Glossary", { class = "unnumbered" }),
+    pandoc.Header(1, titulo_glossario, { class = "unnumbered" }),
     pandoc.RawBlock("latex", table.concat(linhas, "\n")),
   }
 end
 
 local function ler_metadados()
-  local arquivo = assert(io.open("abnt/metadados.yaml"))
+  -- ABNT_METADADOS picks another metadata file (e.g. the Portuguese one).
+  local caminho = os.getenv("ABNT_METADADOS") or "abnt/metadados.yaml"
+  local arquivo = assert(io.open(caminho))
   local yaml = arquivo:read("a")
   arquivo:close()
   return pandoc.read("---\n" .. yaml .. "\n---\n", "markdown").meta
@@ -220,6 +230,9 @@ function Reader(entrada, opcoes)
   local doc = pandoc.read(texto,
     "markdown+lists_without_preceding_blankline", opcoes)
   local meta = ler_metadados()
+  local pt = meta.idioma and pandoc.utils.stringify(meta.idioma) == "brazil"
+  local TITULO_REFS = pt and "Referências" or "References"
+  local TITULO_GLS = pt and "Glossário" or "Glossary"
 
   local blocos = doc.blocks
   local saida = pandoc.Blocks({})
@@ -250,9 +263,9 @@ function Reader(entrada, opcoes)
 
   while blocos[i] do
     local b = blocos[i]
-    if b.t == "Header" and pandoc.utils.stringify(b) == "References" then
+    if b.t == "Header" and REFERENCIAS[pandoc.utils.stringify(b)] then
       saida:insert(pandoc.RawBlock("latex", "\\postextual"))
-      saida:insert(pandoc.Header(1, "References", { class = "unnumbered" }))
+      saida:insert(pandoc.Header(1, TITULO_REFS, { class = "unnumbered" }))
       saida:insert(pandoc.RawBlock("latex", "\\begingroup\\SingleSpacing\\raggedright"))
       saida:insert(pandoc.Div({}, { id = "refs" }))
       saida:insert(pandoc.RawBlock("latex", "\\endgroup"))
@@ -260,7 +273,7 @@ function Reader(entrada, opcoes)
       -- after it is kept.
       local g = i + 1
       while blocos[g] and not (blocos[g].t == "Header"
-          and pandoc.utils.stringify(blocos[g]) == "Glossary") do
+          and GLOSSARIO_TITULO[pandoc.utils.stringify(blocos[g])]) do
         g = g + 1
       end
       if blocos[g] then
@@ -270,23 +283,23 @@ function Reader(entrada, opcoes)
           corpo:insert(blocos[g])
           g = g + 1
         end
-        saida:extend(glossario(corpo))
+        saida:extend(glossario(corpo, TITULO_GLS))
       end
       break
     elseif b.t == "Header" then
       titulo(b, vistos, meta, saida)
     elseif b.t == "Figure" then
-      local inlines = legenda(blocos[i + 1], "Figure")
+      local inlines = legenda(blocos[i + 1], FIGURA)
       if inlines then i = i + 1 end
       saida:insert(figura(b, inlines or pandoc.Inlines({}), meta))
     elseif b.t == "Para" and legenda_colada(b) then
       saida:insert(figura(b, legenda_colada(b), meta))
     elseif b.t == "Table" then
-      local inlines = legenda(blocos[i + 1], "Matrix") or legenda(blocos[i + 1], "Table")
+      local inlines = legenda(blocos[i + 1], MATRIZ) or legenda(blocos[i + 1], TABELA)
       if inlines then i = i + 1 end
       saida:extend(tabela(b, inlines))
     elseif b.t == "CodeBlock" then
-      local inlines = legenda(blocos[i + 1], "Figure")
+      local inlines = legenda(blocos[i + 1], FIGURA)
       if inlines then i = i + 1 end
       saida:insert(codigo(b, inlines))
     else
